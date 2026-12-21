@@ -9,17 +9,55 @@ const CURATED_FALLBACK_MODELS = [
   { id: 'allam-2-7b', owned_by: 'SDAIA', context_window: 4096 }
 ];
 
+const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{2,128}$/;
+const DISALLOWED_CHAT_SUBSTRINGS = [
+  'whisper',
+  'guard',
+  'safeguard',
+  'tts',
+  'orpheus',
+  'embed',
+  'rerank'
+];
+
 function isTextChatModel(modelId) {
-  if (!modelId) return false;
-  const lower = modelId.toLowerCase();
-  if (lower.includes('whisper') || lower.includes('guard') || lower.includes('tts') || lower.includes('orpheus') || lower.includes('safeguard')) {
-    return false;
+  if (!modelId || typeof modelId !== 'string') return false;
+  const trimmed = modelId.trim();
+  if (!MODEL_ID_PATTERN.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  for (const blocked of DISALLOWED_CHAT_SUBSTRINGS) {
+    if (lower.includes(blocked)) {
+      return false;
+    }
   }
   return true;
 }
 
-module.exports = function createModelsRouter(getOrderedKeys) {
+function getAllowedModelSetFromEnv() {
+  const raw = (process.env.ALLOWED_CHAT_MODELS || '').trim();
+  if (!raw) return null;
+  const set = new Set();
+  for (const item of raw.split(',')) {
+    const clean = item.trim();
+    if (clean) set.add(clean);
+  }
+  return set.size > 0 ? set : null;
+}
+
+function isAllowedChatModel(modelId) {
+  if (!isTextChatModel(modelId)) {
+    return false;
+  }
+  const allowlist = getAllowedModelSetFromEnv();
+  if (allowlist) {
+    return allowlist.has(modelId.trim());
+  }
+  return true;
+}
+
+function createModelsRouter(getOrderedKeys, options = {}) {
   const router = express.Router();
+  const fetchImpl = options.fetchImpl || fetch;
 
   router.get('/', async (req, res) => {
     const keys = getOrderedKeys();
@@ -38,7 +76,7 @@ module.exports = function createModelsRouter(getOrderedKeys) {
 
     for (const apiKey of keys) {
       try {
-        const upstream = await fetch(GROQ_MODELS_URL, {
+        const upstream = await fetchImpl(GROQ_MODELS_URL, {
           method: 'GET',
           headers: {
             'Authorization': `Bearer ${apiKey}`,
@@ -57,8 +95,10 @@ module.exports = function createModelsRouter(getOrderedKeys) {
         }
 
         const rawList = Array.isArray(payload.data) ? payload.data : [];
+        const allowlist = getAllowedModelSetFromEnv();
         const chatModels = rawList
           .filter((m) => m && m.active !== false && isTextChatModel(m.id))
+          .filter((m) => !allowlist || allowlist.has(m.id))
           .map((m) => ({
             id: m.id,
             owned_by: m.owned_by || 'Groq',
@@ -85,4 +125,10 @@ module.exports = function createModelsRouter(getOrderedKeys) {
   });
 
   return router;
-};
+}
+
+createModelsRouter.isTextChatModel = isTextChatModel;
+createModelsRouter.isAllowedChatModel = isAllowedChatModel;
+createModelsRouter.CURATED_FALLBACK_MODELS = CURATED_FALLBACK_MODELS;
+
+module.exports = createModelsRouter;
